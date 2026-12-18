@@ -6,16 +6,14 @@ import {
   FormControl,
   FormField,
   FormItem,
-  FormLabel,
   FormMessage,
 } from '@/components/ui/form';
-import { Input } from '@/components/ui/input';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { upload } from '@vercel/blob/client';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import z from 'zod';
-import { generateUniqueFileName } from './utils/tools';
+import { generateUniqueFilePath } from './utils/tools';
 import {
   Card,
   CardContent,
@@ -81,6 +79,10 @@ export default function Home() {
   const [isDragging, setIsDragging] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadedFileRef = useRef<{
+    file: File;
+    blob: Awaited<ReturnType<typeof upload>>;
+  } | null>(null);
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
@@ -103,36 +105,48 @@ export default function Home() {
     setLoading(true);
 
     try {
-      const today = new Date();
-      const prefix = `${today.getFullYear()}-${
-        today.getMonth() + 1
-      }-${today.getDate()}`;
+      let uploadedFile = uploadedFileRef.current;
+      if (uploadedFile?.file !== selectedFile) {
+        const { uniqueFilePath } = generateUniqueFilePath(selectedFile.name);
 
-      const response = await upload(
-        `${prefix}/${generateUniqueFileName(selectedFile.name)}`,
-        selectedFile,
-        {
+        const blob = await upload(uniqueFilePath, selectedFile, {
           access: 'public',
           handleUploadUrl: '/api/upload',
           clientPayload: JSON.stringify({
             originalFilename: selectedFile.name,
           }),
-        }
-      );
+        });
+        uploadedFile = { file: selectedFile, blob };
+        uploadedFileRef.current = uploadedFile;
+      }
 
-      // 上传文件结束后，再去生成短码
-      const q = new URLSearchParams();
-      q.append('blobPath', response.pathname);
-      q.append('blobUrl', response.url);
-      q.append('originalFilename', selectedFile.name);
+      const q = new URLSearchParams({
+        downloadUrl: uploadedFile.blob.downloadUrl,
+        originalFilename: selectedFile.name,
+        uniqueFilePath: uploadedFile.blob.pathname,
+      });
 
       const codeResponse = await fetch(`/api/code?${q.toString()}`);
       const data = await codeResponse.json();
-      if (data && data.shortCode) {
-        setCode(data.shortCode);
-        setUploadCompleted(true);
+      if (
+        !codeResponse.ok ||
+        typeof data?.shortCode !== 'string' ||
+        !data.shortCode
+      ) {
+        throw new Error(data?.error ?? `生成下载链接失败 (${codeResponse.status})`);
       }
-    } catch {
+
+      setCode(data.shortCode);
+      setUploadCompleted(true);
+      uploadedFileRef.current = null;
+    } catch (error) {
+      console.error(error);
+      toast.error(
+        uploadedFileRef.current?.file === selectedFile
+          ? '文件已上传，生成下载链接失败，请重试'
+          : '文件上传失败，请重试',
+        { position: 'top-center' }
+      );
     } finally {
       setLoading(false);
     }
@@ -211,6 +225,7 @@ export default function Home() {
     (e: React.MouseEvent) => {
       e.stopPropagation();
       setSelectedFile(null);
+      uploadedFileRef.current = null;
       form.reset();
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
@@ -243,7 +258,7 @@ export default function Home() {
                 <FormField
                   control={form.control}
                   name='file'
-                  render={({ field }) => (
+                  render={() => (
                     <FormItem>
                       <FormControl>
                         <div

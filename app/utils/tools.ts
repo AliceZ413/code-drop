@@ -10,3 +10,17 @@ export const generateUniqueFileName = (originalName: string) => {
 
   return `${nanoid(16)}${extension}`;
 };
+
+export const generateUniqueFilePath = (originalName: string) => {
+  const uniquePath = nanoid(16);
+
+  const today = new Date();
+  const prefix = `${today.getFullYear()}-${
+    today.getMonth() + 1
+  }-${today.getDate()}`;
+
+  return {
+    uniqueFilePath: `${prefix}/${uniquePath}/${originalName}`,
+    uniquePath: uniquePath,
+  };
+};

@@ -17,55 +17,53 @@ import {
 import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
-export default function Page() {
-  const { code } = useParams();
-  const [is404, setIs404] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const router = useRouter();
+type DownloadResult =
+  | { code: string; file: { blobUrl: string; originalName: string } }
+  | { code: string; error: 'notFound' | 'requestFailed' };
 
-  const [fileInfo, setFileInfo] = useState<{
-    blobUrl: string;
-    originalName: string;
-  } | null>(null);
+export default function Page() {
+  const { code } = useParams<{ code: string }>();
+  const [download, setDownload] = useState<DownloadResult | null>(null);
+  const router = useRouter();
+  const result = download?.code === code ? download : null;
 
   useEffect(() => {
     document.title = '文件下载';
   }, []);
 
   useEffect(() => {
-    if (code) {
-      setLoading(true);
-      fetch(`/api/download/${code}`)
-        .then(async (res) => {
-          const data = await res.json();
-          setFileInfo({
-            blobUrl: data.blobUrl,
-            originalName: data.originalName,
-          });
-        })
-        .catch((err) => {
-          console.error(err);
-          setIs404(true);
-        })
-        .finally(() => {
-          setLoading(false);
-        });
-    } else {
-      setIs404(true);
-    }
-  }, [code]);
+    if (!code) return;
 
-  const handleDownload = () => {
-    if (fileInfo?.blobUrl) {
-      window.location.href = fileInfo.blobUrl;
-    }
-  };
+    const controller = new AbortController();
+    fetch(`/api/download/${encodeURIComponent(code)}`, {
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (response.status === 404) {
+          setDownload({ code, error: 'notFound' });
+          return;
+        }
+        if (!response.ok) {
+          throw new Error(`获取下载信息失败 (${response.status})`);
+        }
+
+        const { blobUrl, originalName } = await response.json();
+        setDownload({ code, file: { blobUrl, originalName } });
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        console.error(error);
+        setDownload({ code, error: 'requestFailed' });
+      });
+
+    return () => controller.abort();
+  }, [code]);
 
   const handleBack = () => {
     router.push('/');
   };
 
-  if (loading) {
+  if (code && !result) {
     return (
       <div className='flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black p-4'>
         <Card className='w-full max-w-md'>
@@ -78,13 +76,20 @@ export default function Page() {
     );
   }
 
-  if (is404 || !fileInfo) {
+  if (!result || 'error' in result) {
+    const requestFailed = result?.error === 'requestFailed';
     return (
       <div className='flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black p-4'>
         <Card className='w-full max-w-md'>
           <CardHeader>
-            <CardTitle>文件不存在</CardTitle>
-            <CardDescription>文件已过期或短码失效</CardDescription>
+            <CardTitle>
+              {requestFailed ? '加载失败' : '文件不存在'}
+            </CardTitle>
+            <CardDescription>
+              {requestFailed
+                ? '获取下载信息失败，请稍后重试'
+                : '文件已过期或短码失效'}
+            </CardDescription>
           </CardHeader>
           <CardContent>
             <Button
@@ -101,6 +106,7 @@ export default function Page() {
     );
   }
 
+  const fileInfo = result.file;
   return (
     <div className='flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black p-4'>
       <Card className='w-full max-w-md'>
@@ -130,7 +136,9 @@ export default function Page() {
           {/* 操作按钮 */}
           <div className='flex flex-col gap-2'>
             <Button
-              onClick={handleDownload}
+              onClick={() => {
+                window.location.href = fileInfo.blobUrl;
+              }}
               className='w-full cursor-pointer'
               size='lg'
             >

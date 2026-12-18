@@ -1,45 +1,39 @@
 import uploadService from '@/service/upload.service';
 import { generateShortCode } from '@/utils/tools';
-import { del } from '@vercel/blob';
 import { NextRequest, NextResponse } from 'next/server';
 
 export async function GET(request: NextRequest) {
   const nextUrl = request.nextUrl;
 
-  const blobPath = nextUrl.searchParams.get('blobPath');
-  const blobUrl = nextUrl.searchParams.get('blobUrl');
-  if (!blobPath || !blobUrl) {
-    return NextResponse.json({ error: '缺少必要参数' }, { status: 400 });
-  }
+  const originalFilename = nextUrl.searchParams.get('originalFilename');
+  const downloadUrl = nextUrl.searchParams.get('downloadUrl');
+  const uniqueFilePath = nextUrl.searchParams.get('uniqueFilePath');
 
-  const originalFilename =
-    nextUrl.searchParams.get('originalFilename') || blobPath;
+  if (!originalFilename || !downloadUrl || !uniqueFilePath) {
+    return NextResponse.json(
+      {
+        error: '缺少必要参数',
+      },
+      {
+        status: 400,
+      }
+    );
+  }
 
   const shortCode = generateShortCode();
 
   try {
-    const result = await uploadService.insertUploadPayload(shortCode, {
-      blobPath: blobPath,
-      blobUrl: blobUrl,
+    await uploadService.insertUploadPayload(shortCode, {
+      downloadUrl,
       originalName: originalFilename,
+      uniqueFilePath,
     });
-
-    try {
-      // 将文件路径加入cleanup_set集合
-      await uploadService.insertIntoCleanupSet(blobPath, result.expiredAt);
-    } catch (cleanupError) {
-      console.error(
-        'Cleanup set insertion failed, cleaning up Redis',
-        cleanupError
-      );
-      await uploadService.delUploadPayload(shortCode);
-      await del(blobUrl);
-      throw cleanupError;
-    }
-  } catch (redisError) {
-    console.error('Redis insertion failed, deleting uploaded file', redisError);
-    await del(blobUrl);
-    throw redisError;
+  } catch (error) {
+    console.error(
+      'Turso 短码写入失败',
+      error instanceof Error ? error.cause ?? error : error
+    );
+    return NextResponse.json({ error: '生成下载链接失败' }, { status: 500 });
   }
 
   return NextResponse.json(

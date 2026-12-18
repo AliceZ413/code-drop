@@ -1,8 +1,8 @@
+import { filesTable } from '@/db/schema';
+import { db } from '@/utils/db';
 import { getRedisClient } from '@/utils/redis';
-import { createClient } from '@/utils/supabase';
 import { EXPIRATION_SECONDS } from '@/utils/tools';
-
-const redis = getRedisClient();
+import { and, eq, gt } from 'drizzle-orm';
 
 const cleanupSetName = 'cleanup_zset';
 
@@ -16,54 +16,64 @@ function generateRedisKey(key: string) {
 }
 
 type UploadPayload = {
+  downloadUrl: string;
+  originalName: string;
+  uniqueFilePath: string;
+};
+
+type DownloadPayload = {
   blobPath: string;
   blobUrl: string;
   originalName: string;
 };
 
-export default {
+const uploadService = {
   async insertUploadPayload(shortCode: string, payload: UploadPayload) {
-    try {
-      const key = generateRedisKey(shortCode);
-      const value = JSON.stringify({
-        ...payload,
-      });
-      await redis.set(key, value, 'EX', EXPIRATION_SECONDS);
-      return {
-        key: key,
-        expiredAt: new Date().getTime() + EXPIRATION_SECONDS * 1000,
-      };
-    } catch (error) {
-      console.error(error);
-      throw new Error('插入redis数据库失败！');
-    }
+    const expiredAt = Date.now() + EXPIRATION_SECONDS * 1000;
+
+    await db.insert(filesTable).values({
+      code: shortCode,
+      path: payload.uniqueFilePath,
+      filename: payload.originalName,
+      download_url: payload.downloadUrl,
+      expires_at: new Date(expiredAt).toUTCString(),
+      expires_at_ms: expiredAt,
+    });
   },
-  async findUploadPayload(shortCode: string) {
-    try {
-      const key = generateRedisKey(shortCode);
-      const value = await redis.get(key);
-      if (!value) return null;
-      const payload = JSON.parse(value) as UploadPayload;
-      return {
-        blobPath: payload.blobPath,
-        blobUrl: payload.blobUrl,
-        originalName: payload.originalName,
-      };
-    } catch (error) {
-      console.error('查询redis数据库失败！', error);
-      return null;
+  async findUploadPayload(shortCode: string): Promise<DownloadPayload | null> {
+    // 迁移前的六位短码仍保存在 Redis，沿用原有 TTL。
+    if (/^[0-9A-Za-z]{6}$/.test(shortCode)) {
+      const value = await getRedisClient().get(generateRedisKey(shortCode));
+      return value ? (JSON.parse(value) as DownloadPayload) : null;
     }
+
+    const [file] = await db
+      .select({
+        blobPath: filesTable.path,
+        blobUrl: filesTable.download_url,
+        originalName: filesTable.filename,
+      })
+      .from(filesTable)
+      .where(
+        and(
+          eq(filesTable.code, shortCode),
+          gt(filesTable.expires_at_ms, Date.now())
+        )
+      )
+      .limit(1);
+
+    return file ?? null;
   },
   async delUploadPayload(shortCode: string) {
     try {
-      await redis.del(generateRedisKey(shortCode));
+      await getRedisClient().del(generateRedisKey(shortCode));
     } catch (redisCleanupError) {
       console.error('Failed to cleanup Redis:', redisCleanupError);
     }
   },
   async insertIntoCleanupSet(blobPath: string, expiredAt: number) {
     try {
-      await redis.zadd(cleanupSetName, expiredAt, blobPath);
+      await getRedisClient().zadd(cleanupSetName, expiredAt, blobPath);
     } catch (error) {
       console.error(error);
       throw new Error('将路径加入"待清理"集合失败！');
@@ -71,7 +81,7 @@ export default {
   },
   async findCleanupSet() {
     try {
-      const list = await redis.zrangebyscore(
+      const list = await getRedisClient().zrangebyscore(
         cleanupSetName,
         0,
         new Date().getTime(),
@@ -95,3 +105,5 @@ export default {
     }
   },
 };
+
+export default uploadService;
